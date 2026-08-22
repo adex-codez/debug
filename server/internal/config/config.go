@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -12,6 +13,7 @@ import (
 type Config struct {
 	Server   ServerConfig
 	Database DatabaseConfig
+	OAuth    OAuthConfig
 }
 
 type ServerConfig struct {
@@ -24,6 +26,23 @@ type ServerConfig struct {
 
 type DatabaseConfig struct {
 	URL string
+}
+
+type OAuthConfig struct {
+	Google       OAuthProviderConfig
+	GitHub       OAuthProviderConfig
+	RedirectURIs []string
+	APIOrigin    string
+}
+
+type OAuthProviderConfig struct {
+	ClientID         string
+	ClientSecret     string
+	AuthorizationURL string
+	TokenURL         string
+	UserURL          string
+	EmailURL         string
+	IssuerURL        string
 }
 
 const (
@@ -60,6 +79,11 @@ func Load() (Config, error) {
 	if mode != "debug" && mode != "release" && mode != "test" {
 		return Config{}, fmt.Errorf("invalid GIN_MODE %q", mode)
 	}
+	redirectURIs := splitCSV(os.Getenv("OAUTH_REDIRECT_URIS"))
+	apiOrigin := os.Getenv("API_ORIGIN")
+	if apiOrigin == "" {
+		apiOrigin = fmt.Sprintf("http://localhost:%d", port)
+	}
 
 	return Config{
 		Server: ServerConfig{
@@ -70,7 +94,30 @@ func Load() (Config, error) {
 			ShutdownTimeout: DefaultShutdownTimeout,
 		},
 		Database: DatabaseConfig{URL: databaseURL},
+		OAuth: OAuthConfig{
+			Google:       OAuthProviderConfig{ClientID: os.Getenv("GOOGLE_CLIENT_ID"), ClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"), AuthorizationURL: envOr("GOOGLE_AUTHORIZATION_URL", "https://accounts.google.com/o/oauth2/v2/auth"), TokenURL: envOr("GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token"), UserURL: envOr("GOOGLE_USER_URL", "https://openidconnect.googleapis.com/v1/userinfo"), IssuerURL: envOr("GOOGLE_ISSUER_URL", "https://accounts.google.com")},
+			GitHub:       OAuthProviderConfig{ClientID: os.Getenv("GITHUB_CLIENT_ID"), ClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"), AuthorizationURL: envOr("GITHUB_AUTHORIZATION_URL", "https://github.com/login/oauth/authorize"), TokenURL: envOr("GITHUB_TOKEN_URL", "https://github.com/login/oauth/access_token"), UserURL: envOr("GITHUB_USER_URL", "https://api.github.com/user"), EmailURL: envOr("GITHUB_EMAIL_URL", "https://api.github.com/user/emails")},
+			RedirectURIs: redirectURIs,
+			APIOrigin:    apiOrigin,
+		},
 	}, nil
+}
+
+func envOr(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func splitCSV(value string) []string {
+	var result []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			result = append(result, item)
+		}
+	}
+	return result
 }
 
 func (c ServerConfig) Address() string {

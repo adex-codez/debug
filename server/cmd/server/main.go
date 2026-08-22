@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"backend/internal/auth"
 	"backend/internal/config"
 	"backend/internal/database"
 	"backend/internal/router"
@@ -39,7 +40,7 @@ func main() {
 	defer db.Close()
 	slog.Info("connected to database")
 
-	routes, err := router.New(db, cfg.Server)
+	routes, err := router.New(db, cfg, auth.NewPGStore(db))
 	if err != nil {
 		slog.Error("failed to create router", "error", err)
 		os.Exit(1)

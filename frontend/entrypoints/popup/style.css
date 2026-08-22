@@ -12,6 +12,7 @@
 body {
   margin: 0;
   min-width: 320px;
+  min-height: 260px;
 }
 
 .popup {
@@ -57,4 +58,21 @@ button {
 
 button:hover {
   background: #ba4b2f;
+}
+
+button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.provider-actions {
+  display: grid;
+  gap: 10px;
+}
+
+.error {
+  margin: 0 0 16px;
+  color: #a4382b;
+  font-size: 13px;
+  line-height: 1.4;
 }

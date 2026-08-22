@@ -1,0 +1,458 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"backend/internal/config"
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const attemptLifetime = 10 * time.Minute
+
+var pkcePattern = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+
+type Provider string
+
+const (
+	Google Provider = "google"
+	GitHub Provider = "github"
+)
+
+type Profile struct {
+	Subject       string `json:"subject"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
+	Name          string `json:"display_name"`
+	Avatar        string `json:"avatar_url"`
+}
+
+type Tokens struct {
+	AccessToken      string    `json:"accessToken"`
+	RefreshToken     string    `json:"refreshToken"`
+	AccessExpiresAt  time.Time `json:"accessExpiresAt"`
+	RefreshExpiresAt time.Time `json:"refreshExpiresAt"`
+}
+
+type Store interface {
+	CreateState(context.Context, string, Provider, string, string, time.Time) error
+	ConsumeState(context.Context, []byte, Provider, string, string, time.Time) error
+	Complete(context.Context, Profile, Provider, time.Time) (Tokens, error)
+	Refresh(context.Context, string, time.Time) (Tokens, error)
+	Revoke(context.Context, string) error
+	CurrentUser(context.Context, string) (Profile, error)
+}
+
+type Service struct {
+	store        Store
+	providers    map[Provider]config.OAuthProviderConfig
+	redirectURIs map[string]bool
+}
+
+func New(store Store, cfg config.OAuthConfig) *Service {
+	redirects := make(map[string]bool, len(cfg.RedirectURIs))
+	for _, redirect := range cfg.RedirectURIs {
+		redirects[redirect] = true
+	}
+	return &Service{
+		store: store,
+		providers: map[Provider]config.OAuthProviderConfig{
+			Google: cfg.Google,
+			GitHub: cfg.GitHub,
+		},
+		redirectURIs: redirects,
+	}
+}
+
+func (s *Service) Register(router *gin.RouterGroup) {
+	router.POST("/oauth/authorize", s.authorize)
+	router.POST("/oauth/callback", s.callback)
+	router.POST("/auth/refresh", s.refresh)
+	router.POST("/auth/logout", s.logout)
+	router.GET("/auth/me", s.me)
+}
+
+type authorizeRequest struct {
+	Provider      Provider `json:"provider" binding:"required"`
+	PKCEChallenge string   `json:"pkce_challenge" binding:"required"`
+	RedirectURI   string   `json:"redirect_uri" binding:"required"`
+}
+
+type callbackRequest struct {
+	Provider     Provider `json:"provider" binding:"required"`
+	Code         string   `json:"code" binding:"required"`
+	State        string   `json:"state" binding:"required"`
+	PKCEVerifier string   `json:"pkce_verifier" binding:"required"`
+	RedirectURI  string   `json:"redirect_uri" binding:"required"`
+}
+
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token" binding:"required"`
+}
+
+func (s *Service) authorize(c *gin.Context) {
+	var request authorizeRequest
+	if c.ShouldBindJSON(&request) != nil || !s.valid(request.Provider, request.RedirectURI) || !pkcePattern.MatchString(request.PKCEChallenge) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid authorization request"})
+		return
+	}
+	state, err := randomString(32)
+	if err != nil || s.store.CreateState(c, state, request.Provider, request.RedirectURI, request.PKCEChallenge, time.Now()) != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not start sign-in"})
+		return
+	}
+	provider := s.providers[request.Provider]
+	values := url.Values{
+		"client_id":             {provider.ClientID},
+		"redirect_uri":          {request.RedirectURI},
+		"response_type":         {"code"},
+		"state":                 {state},
+		"code_challenge":        {request.PKCEChallenge},
+		"code_challenge_method": {"S256"},
+	}
+	if request.Provider == Google {
+		values.Set("scope", "openid email profile")
+		values.Set("prompt", "select_account")
+	} else {
+		values.Set("scope", "read:user user:email")
+	}
+	c.JSON(http.StatusOK, gin.H{"authorization_url": provider.AuthorizationURL + "?" + values.Encode(), "state": state})
+}
+
+func (s *Service) callback(c *gin.Context) {
+	var request callbackRequest
+	if c.ShouldBindJSON(&request) != nil || !s.valid(request.Provider, request.RedirectURI) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
+		return
+	}
+	stateHash := hashToken(request.State)
+	if err := s.store.ConsumeState(c, stateHash, request.Provider, request.RedirectURI, request.PKCEVerifier, time.Now()); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
+		return
+	}
+	profile, err := s.fetchProfile(c, request.Provider, request.Code, request.RedirectURI, request.PKCEVerifier)
+	if err != nil || profile.Subject == "" || profile.Email == "" || !profile.EmailVerified {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
+		return
+	}
+	tokens, err := s.store.Complete(c, profile, request.Provider, time.Now())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not complete sign-in"})
+		return
+	}
+	c.JSON(http.StatusOK, tokens)
+}
+
+func (s *Service) refresh(c *gin.Context) {
+	var request refreshRequest
+	if c.ShouldBindJSON(&request) != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid refresh request"})
+		return
+	}
+	tokens, err := s.store.Refresh(c, request.RefreshToken, time.Now())
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid session"})
+		return
+	}
+	c.JSON(http.StatusOK, tokens)
+}
+
+func (s *Service) logout(c *gin.Context) {
+	var request refreshRequest
+	_ = c.ShouldBindJSON(&request)
+	if request.RefreshToken == "" {
+		request.RefreshToken = bearer(c)
+	}
+	_ = s.store.Revoke(c, request.RefreshToken)
+	c.Status(http.StatusNoContent)
+}
+
+func (s *Service) me(c *gin.Context) {
+	profile, err := s.store.CurrentUser(c, bearer(c))
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid session"})
+		return
+	}
+	c.JSON(http.StatusOK, profile)
+}
+
+func (s *Service) valid(provider Provider, redirect string) bool {
+	configuration, knownProvider := s.providers[provider]
+	return knownProvider && configuration.ClientID != "" && configuration.AuthorizationURL != "" && configuration.TokenURL != "" && configuration.UserURL != "" && s.redirectURIs[redirect]
+}
+
+func bearer(c *gin.Context) string {
+	value := c.GetHeader("Authorization")
+	if !strings.HasPrefix(value, "Bearer ") {
+		return ""
+	}
+	return strings.TrimPrefix(value, "Bearer ")
+}
+
+func randomString(size int) (string, error) {
+	value := make([]byte, size)
+	if _, err := rand.Read(value); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(value), nil
+}
+
+func hashToken(value string) []byte {
+	hash := sha256.Sum256([]byte(value))
+	return hash[:]
+}
+
+func (s *Service) fetchProfile(ctx context.Context, provider Provider, code, redirect, verifier string) (Profile, error) {
+	configuration := s.providers[provider]
+	form := url.Values{
+		"client_id":     {configuration.ClientID},
+		"client_secret": {configuration.ClientSecret},
+		"code":          {code},
+		"redirect_uri":  {redirect},
+		"code_verifier": {verifier},
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, configuration.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return Profile{}, err
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return Profile{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode >= http.StatusMultipleChoices {
+		return Profile{}, errors.New("provider token exchange failed")
+	}
+	var token struct {
+		AccessToken string `json:"access_token"`
+		IDToken     string `json:"id_token"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&token); err != nil || token.AccessToken == "" {
+		return Profile{}, errors.New("provider token exchange failed")
+	}
+	if provider == Google && configuration.IssuerURL != "" {
+		if token.IDToken == "" {
+			return Profile{}, errors.New("provider identity verification failed")
+		}
+		issuer, err := oidc.NewProvider(ctx, configuration.IssuerURL)
+		if err != nil {
+			return Profile{}, errors.New("provider identity verification failed")
+		}
+		claims := struct {
+			Subject       string `json:"sub"`
+			Email         string `json:"email"`
+			Name          string `json:"name"`
+			Picture       string `json:"picture"`
+			EmailVerified bool   `json:"email_verified"`
+		}{}
+		verified, err := issuer.Verifier(&oidc.Config{ClientID: configuration.ClientID}).Verify(ctx, token.IDToken)
+		if err != nil || verified.Claims(&claims) != nil || claims.Subject == "" || claims.Email == "" || !claims.EmailVerified {
+			return Profile{}, errors.New("provider identity verification failed")
+		}
+		return Profile{Subject: claims.Subject, Email: claims.Email, EmailVerified: true, Name: claims.Name, Avatar: claims.Picture}, nil
+	}
+	value, err := providerObject(ctx, configuration.UserURL, token.AccessToken)
+	if err != nil {
+		return Profile{}, err
+	}
+	if provider == Google {
+		email, _ := value["email"].(string)
+		verified, _ := value["email_verified"].(bool)
+		subject, _ := value["sub"].(string)
+		name, _ := value["name"].(string)
+		avatar, _ := value["picture"].(string)
+		return Profile{Subject: subject, Email: email, EmailVerified: verified, Name: name, Avatar: avatar}, nil
+	}
+	profile := Profile{Subject: stringValue(value["id"]), Email: stringValue(value["email"]), Name: stringValue(value["name"]), Avatar: stringValue(value["avatar_url"])}
+	emails, err := providerArray(ctx, configuration.EmailURL, token.AccessToken)
+	if err != nil {
+		return Profile{}, err
+	}
+	for _, item := range emails {
+		verified, _ := item["verified"].(bool)
+		primary, _ := item["primary"].(bool)
+		if verified && (primary || !profile.EmailVerified) {
+			profile.Email = stringValue(item["email"])
+			profile.EmailVerified = true
+			break
+		}
+	}
+	return profile, nil
+}
+
+func providerObject(ctx context.Context, endpoint, token string) (map[string]any, error) {
+	request, err := providerRequest(ctx, endpoint, token)
+	if err != nil {
+		return nil, err
+	}
+	defer request.Body.Close()
+	if request.StatusCode >= http.StatusMultipleChoices {
+		return nil, errors.New("provider profile request failed")
+	}
+	var value map[string]any
+	return value, json.NewDecoder(request.Body).Decode(&value)
+}
+
+func providerArray(ctx context.Context, endpoint, token string) ([]map[string]any, error) {
+	request, err := providerRequest(ctx, endpoint, token)
+	if err != nil {
+		return nil, err
+	}
+	defer request.Body.Close()
+	if request.StatusCode >= http.StatusMultipleChoices {
+		return nil, errors.New("provider email request failed")
+	}
+	var value []map[string]any
+	return value, json.NewDecoder(request.Body).Decode(&value)
+}
+
+func providerRequest(ctx context.Context, endpoint, token string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Accept", "application/json")
+	return http.DefaultClient.Do(request)
+}
+
+func stringValue(value any) string {
+	text, _ := value.(string)
+	return text
+}
+
+type PGStore struct{ db *pgxpool.Pool }
+
+func NewPGStore(db *pgxpool.Pool) *PGStore { return &PGStore{db: db} }
+
+func (s *PGStore) CreateState(ctx context.Context, state string, provider Provider, redirect, challenge string, now time.Time) error {
+	_, err := s.db.Exec(ctx, `INSERT INTO oauth_states (id,state_hash,provider,redirect_uri,pkce_challenge,created_at) VALUES ($1,$2,$3,$4,$5,$6)`, uuid.New(), hashToken(state), provider, redirect, challenge, now)
+	return err
+}
+
+func (s *PGStore) ConsumeState(ctx context.Context, hash []byte, provider Provider, redirect, verifier string, now time.Time) error {
+	var challenge string
+	digest := sha256.Sum256([]byte(verifier))
+	expectedChallenge := base64.RawURLEncoding.EncodeToString(digest[:])
+	err := s.db.QueryRow(ctx, `UPDATE oauth_states SET consumed_at=$1 WHERE state_hash=$2 AND provider=$3 AND redirect_uri=$4 AND pkce_challenge=$5 AND consumed_at IS NULL AND created_at > $6 RETURNING pkce_challenge`, now, hash, provider, redirect, expectedChallenge, now.Add(-attemptLifetime)).Scan(&challenge)
+	if err != nil || challenge == "" {
+		return errors.New("invalid oauth state")
+	}
+	return nil
+}
+
+func (s *PGStore) Complete(ctx context.Context, profile Profile, provider Provider, now time.Time) (Tokens, error) {
+	transaction, err := s.db.Begin(ctx)
+	if err != nil {
+		return Tokens{}, err
+	}
+	defer transaction.Rollback(ctx)
+	var userID uuid.UUID
+	err = transaction.QueryRow(ctx, `SELECT user_id FROM oauth_identities WHERE provider=$1 AND provider_subject_id=$2`, provider, profile.Subject).Scan(&userID)
+	if err == pgx.ErrNoRows {
+		userID = uuid.New()
+		if _, err = transaction.Exec(ctx, `INSERT INTO users(id) VALUES ($1)`, userID); err == nil {
+			_, err = transaction.Exec(ctx, `INSERT INTO oauth_identities(id,user_id,provider,provider_subject_id,email,email_verified,display_name,avatar_url,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, uuid.New(), userID, provider, profile.Subject, profile.Email, profile.EmailVerified, profile.Name, profile.Avatar, now)
+		}
+	} else if err == nil {
+		_, err = transaction.Exec(ctx, `UPDATE oauth_identities SET email=$1,email_verified=$2,display_name=$3,avatar_url=$4,updated_at=$5 WHERE user_id=$6`, profile.Email, profile.EmailVerified, profile.Name, profile.Avatar, now, userID)
+	}
+	if err != nil {
+		return Tokens{}, err
+	}
+	sessionID, familyID := uuid.New(), uuid.New()
+	if _, err = transaction.Exec(ctx, `INSERT INTO extension_sessions(id,user_id,refresh_family_id,created_at) VALUES ($1,$2,$3,$4)`, sessionID, userID, familyID, now); err != nil {
+		return Tokens{}, err
+	}
+	tokens, refreshHash, err := issueTokens(now)
+	if err != nil {
+		return Tokens{}, err
+	}
+	if _, err = transaction.Exec(ctx, `INSERT INTO refresh_tokens(id,session_id,family_id,token_hash,created_at,expires_at) VALUES ($1,$2,$3,$4,$5,$6)`, uuid.New(), sessionID, familyID, refreshHash, now, tokens.RefreshExpiresAt); err != nil {
+		return Tokens{}, err
+	}
+	if _, err = transaction.Exec(ctx, `INSERT INTO access_tokens(token_hash,session_id,expires_at) VALUES ($1,$2,$3)`, hashToken(tokens.AccessToken), sessionID, tokens.AccessExpiresAt); err != nil {
+		return Tokens{}, err
+	}
+	if err = transaction.Commit(ctx); err != nil {
+		return Tokens{}, err
+	}
+	return tokens, nil
+}
+
+func (s *PGStore) Refresh(ctx context.Context, token string, now time.Time) (Tokens, error) {
+	transaction, err := s.db.Begin(ctx)
+	if err != nil {
+		return Tokens{}, err
+	}
+	defer transaction.Rollback(ctx)
+	var sessionID, familyID uuid.UUID
+	var expires time.Time
+	var rotated, revoked *time.Time
+	err = transaction.QueryRow(ctx, `SELECT r.session_id,r.family_id,r.expires_at,r.rotated_at,r.revoked_at FROM refresh_tokens r JOIN extension_sessions s ON s.id=r.session_id WHERE r.token_hash=$1 AND s.revoked_at IS NULL FOR UPDATE OF r`, hashToken(token)).Scan(&sessionID, &familyID, &expires, &rotated, &revoked)
+	if err != nil || revoked != nil || !expires.After(now) {
+		return Tokens{}, errors.New("invalid refresh token")
+	}
+	if rotated != nil {
+		_, _ = transaction.Exec(ctx, `UPDATE refresh_tokens SET revoked_at=$1 WHERE family_id=$2`, now, familyID)
+		_, _ = transaction.Exec(ctx, `UPDATE extension_sessions SET revoked_at=$1 WHERE refresh_family_id=$2`, now, familyID)
+		_ = transaction.Commit(ctx)
+		return Tokens{}, errors.New("refresh token reuse detected")
+	}
+	tokens, nextHash, err := issueTokens(now)
+	if err != nil {
+		return Tokens{}, err
+	}
+	if _, err = transaction.Exec(ctx, `UPDATE refresh_tokens SET rotated_at=$1 WHERE token_hash=$2`, now, hashToken(token)); err != nil {
+		return Tokens{}, err
+	}
+	if _, err = transaction.Exec(ctx, `INSERT INTO refresh_tokens(id,session_id,family_id,token_hash,created_at,expires_at) VALUES ($1,$2,$3,$4,$5,$6)`, uuid.New(), sessionID, familyID, nextHash, now, tokens.RefreshExpiresAt); err != nil {
+		return Tokens{}, err
+	}
+	if _, err = transaction.Exec(ctx, `INSERT INTO access_tokens(token_hash,session_id,expires_at) VALUES ($1,$2,$3)`, hashToken(tokens.AccessToken), sessionID, tokens.AccessExpiresAt); err != nil {
+		return Tokens{}, err
+	}
+	if err = transaction.Commit(ctx); err != nil {
+		return Tokens{}, err
+	}
+	return tokens, nil
+}
+
+func (s *PGStore) Revoke(ctx context.Context, token string) error {
+	_, err := s.db.Exec(ctx, `UPDATE extension_sessions SET revoked_at=now() WHERE id=(SELECT session_id FROM refresh_tokens WHERE token_hash=$1)`, hashToken(token))
+	return err
+}
+
+func (s *PGStore) CurrentUser(ctx context.Context, token string) (Profile, error) {
+	var profile Profile
+	err := s.db.QueryRow(ctx, `SELECT i.provider_subject_id,i.email,i.display_name,i.avatar_url,i.email_verified FROM oauth_identities i JOIN extension_sessions s ON s.user_id=i.user_id JOIN access_tokens a ON a.session_id=s.id WHERE a.token_hash=$1 AND a.expires_at>now() AND s.revoked_at IS NULL`, hashToken(token)).Scan(&profile.Subject, &profile.Email, &profile.Name, &profile.Avatar, &profile.EmailVerified)
+	return profile, err
+}
+
+func issueTokens(now time.Time) (Tokens, []byte, error) {
+	access, err := randomString(32)
+	if err != nil {
+		return Tokens{}, nil, err
+	}
+	refresh, err := randomString(48)
+	if err != nil {
+		return Tokens{}, nil, err
+	}
+	tokens := Tokens{AccessToken: access, RefreshToken: refresh, AccessExpiresAt: now.Add(15 * time.Minute), RefreshExpiresAt: now.Add(30 * 24 * time.Hour)}
+	return tokens, hashToken(refresh), nil
+}
