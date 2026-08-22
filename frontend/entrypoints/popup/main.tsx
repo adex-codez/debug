@@ -19,6 +19,6 @@ function Popup() {
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <Popup />
+  <Popup />
   </React.StrictMode>,
 );
