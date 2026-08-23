@@ -49,8 +49,9 @@ type Tokens struct {
 }
 
 type Store interface {
-	CreateState(context.Context, string, Provider, string, string, time.Time) error
-	ConsumeState(context.Context, []byte, Provider, string, string, time.Time) error
+	CreateState(context.Context, string, Provider, string, string, string, time.Time) error
+	ResolveStateRedirect(context.Context, []byte, Provider, string, time.Time) (string, error)
+	ConsumeState(context.Context, []byte, Provider, string, string, string, time.Time) error
 	Complete(context.Context, Profile, Provider, time.Time) (Tokens, error)
 	Refresh(context.Context, string, time.Time) (Tokens, error)
 	Revoke(context.Context, string) error
@@ -58,9 +59,10 @@ type Store interface {
 }
 
 type Service struct {
-	store        Store
-	providers    map[Provider]config.OAuthProviderConfig
-	redirectURIs map[string]bool
+	store                Store
+	providers            map[Provider]config.OAuthProviderConfig
+	redirectURIs         map[string]bool
+	providerRedirectURIs map[Provider]string
 }
 
 func New(store Store, cfg config.OAuthConfig) *Service {
@@ -74,13 +76,15 @@ func New(store Store, cfg config.OAuthConfig) *Service {
 			Google: cfg.Google,
 			GitHub: cfg.GitHub,
 		},
-		redirectURIs: redirects,
+		redirectURIs:         redirects,
+		providerRedirectURIs: map[Provider]string{Google: cfg.GoogleRedirectURI, GitHub: cfg.GitHubRedirectURI},
 	}
 }
 
 func (s *Service) Register(router *gin.RouterGroup) {
 	router.POST("/oauth/authorize", s.authorize)
 	router.POST("/oauth/callback", s.callback)
+	router.GET("/oauth/:provider/callback", s.providerCallback)
 	router.POST("/auth/refresh", s.refresh)
 	router.POST("/auth/logout", s.logout)
 	router.GET("/auth/me", s.me)
@@ -118,15 +122,20 @@ func (s *Service) authorize(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid authorization request"})
 		return
 	}
+	providerRedirect := s.providerRedirect(request.Provider)
+	if providerRedirect == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid authorization request"})
+		return
+	}
 	state, err := randomString(32)
-	if err != nil || s.store.CreateState(c, state, request.Provider, request.RedirectURI, request.PKCEChallenge, time.Now()) != nil {
+	if err != nil || s.store.CreateState(c, state, request.Provider, request.RedirectURI, providerRedirect, request.PKCEChallenge, time.Now()) != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not start sign-in"})
 		return
 	}
 	provider := s.providers[request.Provider]
 	values := url.Values{
 		"client_id":             {provider.ClientID},
-		"redirect_uri":          {request.RedirectURI},
+		"redirect_uri":          {providerRedirect},
 		"response_type":         {"code"},
 		"state":                 {state},
 		"code_challenge":        {request.PKCEChallenge},
@@ -142,6 +151,37 @@ func (s *Service) authorize(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"authorization_url": provider.AuthorizationURL + "?" + values.Encode(), "state": state})
 }
 
+func (s *Service) providerCallback(c *gin.Context) {
+	outcome := "failure"
+	provider := Provider(c.Param("provider"))
+	defer func() { logOutcome(c, string(provider), "provider_callback", outcome) }()
+	if provider != Google && provider != GitHub {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	state := c.Query("state")
+	if state == "" {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	redirect, err := s.store.ResolveStateRedirect(c, hashToken(state), provider, s.providerRedirect(provider), time.Now())
+	if err != nil || !s.redirectURIs[redirect] {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	query := url.Values{"state": {state}}
+	if code := c.Query("code"); code != "" {
+		query.Set("code", code)
+	} else if providerError := c.Query("error"); providerError != "" {
+		query.Set("error", providerError)
+	} else {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	outcome = "success"
+	c.Redirect(http.StatusFound, redirect+"?"+query.Encode())
+}
+
 func (s *Service) callback(c *gin.Context) {
 	providerName := "unknown"
 	outcome := "failure"
@@ -152,16 +192,17 @@ func (s *Service) callback(c *gin.Context) {
 		return
 	}
 	providerName = string(request.Provider)
-	if !s.valid(request.Provider, request.RedirectURI) {
+	if !s.valid(request.Provider, request.RedirectURI) || s.providerRedirect(request.Provider) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
 		return
 	}
 	stateHash := hashToken(request.State)
-	if err := s.store.ConsumeState(c, stateHash, request.Provider, request.RedirectURI, request.PKCEVerifier, time.Now()); err != nil {
+	providerRedirect := s.providerRedirect(request.Provider)
+	if err := s.store.ConsumeState(c, stateHash, request.Provider, request.RedirectURI, providerRedirect, request.PKCEVerifier, time.Now()); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
 		return
 	}
-	profile, err := s.fetchProfile(c, request.Provider, request.Code, request.RedirectURI, request.PKCEVerifier)
+	profile, err := s.fetchProfile(c, request.Provider, request.Code, providerRedirect, request.PKCEVerifier)
 	if err != nil || profile.Subject == "" || profile.Email == "" || !profile.EmailVerified {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
 		return
@@ -230,6 +271,10 @@ func logOutcome(c *gin.Context, provider, operation, outcome string) {
 func (s *Service) valid(provider Provider, redirect string) bool {
 	configuration, knownProvider := s.providers[provider]
 	return knownProvider && configuration.ClientID != "" && configuration.AuthorizationURL != "" && configuration.TokenURL != "" && configuration.UserURL != "" && s.redirectURIs[redirect]
+}
+
+func (s *Service) providerRedirect(provider Provider) string {
+	return s.providerRedirectURIs[provider]
 }
 
 func bearer(c *gin.Context) string {
@@ -378,16 +423,22 @@ type PGStore struct{ db *pgxpool.Pool }
 
 func NewPGStore(db *pgxpool.Pool) *PGStore { return &PGStore{db: db} }
 
-func (s *PGStore) CreateState(ctx context.Context, state string, provider Provider, redirect, challenge string, now time.Time) error {
-	_, err := s.db.Exec(ctx, `INSERT INTO oauth_states (id,state_hash,provider,redirect_uri,pkce_challenge,created_at) VALUES ($1,$2,$3,$4,$5,$6)`, uuid.New(), hashToken(state), provider, redirect, challenge, now)
+func (s *PGStore) CreateState(ctx context.Context, state string, provider Provider, redirect, providerRedirect, challenge string, now time.Time) error {
+	_, err := s.db.Exec(ctx, `INSERT INTO oauth_states (id,state_hash,provider,redirect_uri,provider_redirect_uri,pkce_challenge,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`, uuid.New(), hashToken(state), provider, redirect, providerRedirect, challenge, now)
 	return err
 }
 
-func (s *PGStore) ConsumeState(ctx context.Context, hash []byte, provider Provider, redirect, verifier string, now time.Time) error {
+func (s *PGStore) ResolveStateRedirect(ctx context.Context, hash []byte, provider Provider, providerRedirect string, now time.Time) (string, error) {
+	var redirect string
+	err := s.db.QueryRow(ctx, `SELECT redirect_uri FROM oauth_states WHERE state_hash=$1 AND provider=$2 AND provider_redirect_uri=$3 AND consumed_at IS NULL AND created_at > $4`, hash, provider, providerRedirect, now.Add(-attemptLifetime)).Scan(&redirect)
+	return redirect, err
+}
+
+func (s *PGStore) ConsumeState(ctx context.Context, hash []byte, provider Provider, redirect, providerRedirect, verifier string, now time.Time) error {
 	var challenge string
 	digest := sha256.Sum256([]byte(verifier))
 	expectedChallenge := base64.RawURLEncoding.EncodeToString(digest[:])
-	err := s.db.QueryRow(ctx, `UPDATE oauth_states SET consumed_at=$1 WHERE state_hash=$2 AND provider=$3 AND redirect_uri=$4 AND pkce_challenge=$5 AND consumed_at IS NULL AND created_at > $6 RETURNING pkce_challenge`, now, hash, provider, redirect, expectedChallenge, now.Add(-attemptLifetime)).Scan(&challenge)
+	err := s.db.QueryRow(ctx, `UPDATE oauth_states SET consumed_at=$1 WHERE state_hash=$2 AND provider=$3 AND redirect_uri=$4 AND provider_redirect_uri=$5 AND pkce_challenge=$6 AND consumed_at IS NULL AND created_at > $7 RETURNING pkce_challenge`, now, hash, provider, redirect, providerRedirect, expectedChallenge, now.Add(-attemptLifetime)).Scan(&challenge)
 	if err != nil || challenge == "" {
 		return errors.New("invalid oauth state")
 	}
