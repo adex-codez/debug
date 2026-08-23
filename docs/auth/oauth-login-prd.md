@@ -25,7 +25,7 @@ The popup starts OAuth in a separate browser tab. The background service worker 
 11. As a user who cancels provider consent, I want to remain on the sign-in screen with a provider-specific retryable message, so that I can try again.
 12. As a user whose provider sign-in fails, I want no local user or partial extension session created, so that failed authentication leaves no inconsistent state.
 13. As a user who encounters a backend failure, I want a generic retryable error, so that internal errors, OAuth codes, and token details are not exposed.
-14. As a user whose provider is unavailable, I want that provider to remain visible but disabled with a provider-specific message, so that I understand the other provider is still available.
+14. As a user whose provider sign-in fails, I want a clear retry-later message, so that I know the service is temporarily unavailable and can try again later.
 15. As a signed-in user, I want the popup to open directly into the main extension UI, so that I do not see the sign-in screen unnecessarily.
 16. As a signed-in user, I want to access logout from the account menu or settings area, so that I can end the current extension session.
 17. As a signed-in user, I want logout to avoid signing me out of Google or GitHub, so that my broader browser provider session is unaffected.
@@ -64,7 +64,7 @@ The popup starts OAuth in a separate browser tab. The background service worker 
 - Authenticated requests go through the service worker. One `401` triggers one refresh and one retry; failure clears credentials, revokes the family when possible, and notifies the popup.
 - Popup and service worker communication uses an explicit runtime-message protocol covering `auth.getState`, `auth.start`, `auth.logout`, sign-in completion, session expiry, logout, and provider errors. Tokens never cross this boundary.
 - The popup shows loading until auth state is known, then shows either the dedicated sign-in screen or the main UI. Provider buttons are disabled during an OAuth attempt and re-enabled after completion or failure.
-- Provider outages leave the affected button visible and disabled with a provider-specific message. Other provider actions remain available.
+- Provider failures are reported after an OAuth attempt starts. The backend returns a safe generic error, and the popup displays a retry-later message while keeping both provider actions available for a fresh attempt.
 - Authentication endpoints use strict validation, rate limits, request size limits, generic client errors, correlation IDs, and environment-specific CORS. Production authentication requires HTTPS.
 - Logs must not contain authorization codes, access tokens, refresh tokens, PKCE verifiers, or full emails.
 - Add environment configuration for provider credentials, provider endpoints, extension origins, redirect URIs, token signing/storage settings, and API origins. Google and GitHub development applications remain separate from production applications.
