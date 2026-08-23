@@ -72,16 +72,6 @@ The popup starts OAuth in a separate browser tab. The background service worker 
 - Add an authenticated current-user endpoint returning only the current provider profile snapshot. No separate session-health endpoint is required.
 - Periodically clean expired or consumed OAuth state. Retain expired and revoked refresh-token records for a security-investigation window before cleanup.
 
-## Testing Decisions
-
-- Tests should assert externally observable behavior at the highest available seam. They should not assert provider SDK internals, SQL implementation details, token plaintext, or private service-worker helper structure.
-- The primary backend seam is HTTP-level authentication behavior using fake Google and GitHub provider HTTP servers. It covers authorization URL creation, callback completion, identity lookup, profile refresh, session creation, refresh, logout, and current-user behavior.
-- Backend tests cover exact redirect URI rejection, unknown provider rejection, state expiry, state reuse, provider/state mismatch, PKCE mismatch, missing email, missing verified email, provider failures, separate Google/GitHub users, provider subject ID lookup, atomic user/session creation, generic errors, rate-limit behavior, refresh rotation, refresh-token reuse detection, logout during backend failure, and safe logging.
-- The primary extension seam is the service-worker runtime-message protocol. Tests cover auth state loading, one active OAuth attempt, provider account selection parameters, in-memory PKCE verifier handling, callback completion, token isolation, auth-state notifications, one refresh-and-retry cycle, session expiry, cancellation, outage presentation, and logout.
-- Add focused popup behavior tests for loading, dedicated sign-in, provider-specific errors, disabled buttons, authenticated main UI, and logout transition.
-- Existing health-handler tests are the repository’s prior art for HTTP handler behavior. The new backend tests should follow that externally visible handler-testing style while adding fake provider servers and database-backed integration coverage where required by transaction behavior.
-- Provider calls in automated tests use contract-shaped fakes or HTTP test servers. Real Google and GitHub credentials are reserved for a separate manual smoke test.
-
 ## Out of Scope
 
 - Password login, password reset, email verification outside provider data, or local email login.
@@ -94,11 +84,11 @@ The popup starts OAuth in a separate browser tab. The background service worker 
 - Persisted logout-revocation retry queues.
 - Provider refresh-token storage after callback completion.
 - JWT access tokens, provider access-token persistence, or token values in URLs and popup messages.
-- Firefox support unless separately implemented and tested.
+- Firefox support.
 - A separate session-health endpoint.
 
 ## Further Notes
 
 - The repository is currently a starter WXT React extension and Go/Gin server. There are no existing auth routes, user migrations, query files, frontend auth state, background service-worker source, or OAuth dependencies.
-- The implementation should add the smallest coherent backend and extension modules needed to establish the HTTP and runtime-message seams described above.
+- The implementation should add the smallest coherent backend and extension modules needed to establish the required HTTP and runtime-message behavior.
 - The extension callback API and required permissions must be confirmed against the targeted Chrome-based browser implementation during development.
