@@ -65,7 +65,7 @@ The popup starts OAuth in a separate browser tab. The background service worker 
 - Popup and service worker communication uses an explicit runtime-message protocol covering `auth.getState`, `auth.start`, `auth.logout`, sign-in completion, session expiry, logout, and provider errors. Tokens never cross this boundary.
 - The popup shows loading until auth state is known, then shows either the dedicated sign-in screen or the main UI. Provider buttons are disabled during an OAuth attempt and re-enabled after completion or failure.
 - Provider failures are reported after an OAuth attempt starts. The backend returns a safe generic error, and the popup displays a retry-later message while keeping both provider actions available for a fresh attempt.
-- Authentication endpoints use strict validation, rate limits, request size limits, generic client errors, correlation IDs, and environment-specific CORS. Production authentication requires HTTPS.
+- Authentication endpoints use strict validation, rate limits, request size limits, generic client errors, correlation IDs, safe structured outcome logs, and environment-specific CORS. Production authentication requires HTTPS. Authentication logs contain only correlation ID, operation, provider, and outcome.
 - Logs must not contain authorization codes, access tokens, refresh tokens, PKCE verifiers, or full emails.
 - Add environment configuration for provider credentials, provider endpoints, extension origins, redirect URIs, token signing/storage settings, and API origins. Google and GitHub development applications remain separate from production applications.
 - Target Chrome-based browsers for the first release. Use only the browser permissions required by the selected callback API.

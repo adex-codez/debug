@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -104,8 +105,16 @@ type refreshRequest struct {
 }
 
 func (s *Service) authorize(c *gin.Context) {
+	providerName := "unknown"
+	outcome := "failure"
+	defer func() { logOutcome(c, providerName, "authorization_url", outcome) }()
 	var request authorizeRequest
-	if c.ShouldBindJSON(&request) != nil || !s.valid(request.Provider, request.RedirectURI) || !pkcePattern.MatchString(request.PKCEChallenge) {
+	if c.ShouldBindJSON(&request) != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid authorization request"})
+		return
+	}
+	providerName = string(request.Provider)
+	if !s.valid(request.Provider, request.RedirectURI) || !pkcePattern.MatchString(request.PKCEChallenge) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid authorization request"})
 		return
 	}
@@ -129,12 +138,21 @@ func (s *Service) authorize(c *gin.Context) {
 	} else {
 		values.Set("scope", "read:user user:email")
 	}
+	outcome = "success"
 	c.JSON(http.StatusOK, gin.H{"authorization_url": provider.AuthorizationURL + "?" + values.Encode(), "state": state})
 }
 
 func (s *Service) callback(c *gin.Context) {
+	providerName := "unknown"
+	outcome := "failure"
+	defer func() { logOutcome(c, providerName, "callback", outcome) }()
 	var request callbackRequest
-	if c.ShouldBindJSON(&request) != nil || !s.valid(request.Provider, request.RedirectURI) {
+	if c.ShouldBindJSON(&request) != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
+		return
+	}
+	providerName = string(request.Provider)
+	if !s.valid(request.Provider, request.RedirectURI) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
 		return
 	}
@@ -153,10 +171,13 @@ func (s *Service) callback(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not complete sign-in"})
 		return
 	}
+	outcome = "success"
 	c.JSON(http.StatusOK, tokens)
 }
 
 func (s *Service) refresh(c *gin.Context) {
+	outcome := "failure"
+	defer func() { logOutcome(c, "", "refresh", outcome) }()
 	var request refreshRequest
 	if c.ShouldBindJSON(&request) != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid refresh request"})
@@ -167,26 +188,43 @@ func (s *Service) refresh(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid session"})
 		return
 	}
+	outcome = "success"
 	c.JSON(http.StatusOK, tokens)
 }
 
 func (s *Service) logout(c *gin.Context) {
+	outcome := "success"
+	defer func() { logOutcome(c, "", "logout", outcome) }()
 	var request refreshRequest
 	_ = c.ShouldBindJSON(&request)
 	if request.RefreshToken == "" {
 		request.RefreshToken = bearer(c)
 	}
-	_ = s.store.Revoke(c, request.RefreshToken)
+	if err := s.store.Revoke(c, request.RefreshToken); err != nil {
+		outcome = "revocation_failed"
+	}
 	c.Status(http.StatusNoContent)
 }
 
 func (s *Service) me(c *gin.Context) {
+	outcome := "failure"
+	defer func() { logOutcome(c, "", "current_user", outcome) }()
 	profile, err := s.store.CurrentUser(c, bearer(c))
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid session"})
 		return
 	}
+	outcome = "success"
 	c.JSON(http.StatusOK, profile)
+}
+
+func logOutcome(c *gin.Context, provider, operation, outcome string) {
+	slog.InfoContext(c.Request.Context(), "authentication outcome",
+		"correlation_id", c.GetHeader("X-Correlation-ID"),
+		"operation", operation,
+		"provider", provider,
+		"outcome", outcome,
+	)
 }
 
 func (s *Service) valid(provider Provider, redirect string) bool {
