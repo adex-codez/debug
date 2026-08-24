@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -114,25 +115,49 @@ func (s *Service) authorize(c *gin.Context) {
 	defer func() { logOutcome(c, providerName, "authorization_url", outcome) }()
 	var request authorizeRequest
 	if c.ShouldBindJSON(&request) != nil {
+		outcome = "invalid_request"
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid authorization request"})
 		return
 	}
 	providerName = string(request.Provider)
-	if !s.valid(request.Provider, request.RedirectURI) || !pkcePattern.MatchString(request.PKCEChallenge) {
+	redirectAllowed := s.redirectURIs[request.RedirectURI]
+	provider := s.providers[request.Provider]
+	providerConfigured := provider.ClientID != "" && provider.AuthorizationURL != "" && provider.TokenURL != "" && provider.UserURL != ""
+	pkceValid := pkcePattern.MatchString(request.PKCEChallenge)
+	if request.Provider != Google && request.Provider != GitHub {
+		outcome = "unknown_provider"
+	} else if !redirectAllowed {
+		outcome = "redirect_not_allowed"
+	} else if !providerConfigured {
+		outcome = "provider_not_configured"
+	} else if !pkceValid {
+		outcome = "invalid_pkce_challenge"
+	}
+	if outcome != "failure" {
+		slog.InfoContext(c.Request.Context(), "oauth authorization request rejected",
+			"provider", providerName,
+			"redirect_uri", request.RedirectURI,
+			"redirect_allowed", redirectAllowed,
+			"provider_configured", providerConfigured,
+			"pkce_valid", pkceValid,
+			"outcome", outcome,
+		)
+		outcome = "invalid_request"
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid authorization request"})
 		return
 	}
 	providerRedirect := s.providerRedirect(request.Provider)
 	if providerRedirect == "" {
+		outcome = "missing_provider_redirect"
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid authorization request"})
 		return
 	}
 	state, err := randomString(32)
 	if err != nil || s.store.CreateState(c, state, request.Provider, request.RedirectURI, providerRedirect, request.PKCEChallenge, time.Now()) != nil {
+		outcome = "state_creation_failed"
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not start sign-in"})
 		return
 	}
-	provider := s.providers[request.Provider]
 	values := url.Values{
 		"client_id":             {provider.ClientID},
 		"redirect_uri":          {providerRedirect},
@@ -156,16 +181,19 @@ func (s *Service) providerCallback(c *gin.Context) {
 	provider := Provider(c.Param("provider"))
 	defer func() { logOutcome(c, string(provider), "provider_callback", outcome) }()
 	if provider != Google && provider != GitHub {
+		outcome = "unknown_provider"
 		c.Status(http.StatusNotFound)
 		return
 	}
 	state := c.Query("state")
 	if state == "" {
+		outcome = "missing_state"
 		c.Status(http.StatusBadRequest)
 		return
 	}
 	redirect, err := s.store.ResolveStateRedirect(c, hashToken(state), provider, s.providerRedirect(provider), time.Now())
 	if err != nil || !s.redirectURIs[redirect] {
+		outcome = "invalid_state"
 		c.Status(http.StatusBadRequest)
 		return
 	}
@@ -175,6 +203,7 @@ func (s *Service) providerCallback(c *gin.Context) {
 	} else if providerError := c.Query("error"); providerError != "" {
 		query.Set("error", providerError)
 	} else {
+		outcome = "missing_provider_result"
 		c.Status(http.StatusBadRequest)
 		return
 	}
@@ -188,27 +217,37 @@ func (s *Service) callback(c *gin.Context) {
 	defer func() { logOutcome(c, providerName, "callback", outcome) }()
 	var request callbackRequest
 	if c.ShouldBindJSON(&request) != nil {
+		outcome = "invalid_request"
 		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
 		return
 	}
 	providerName = string(request.Provider)
 	if !s.valid(request.Provider, request.RedirectURI) || s.providerRedirect(request.Provider) == "" {
+		outcome = "invalid_redirect"
 		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
 		return
 	}
 	stateHash := hashToken(request.State)
 	providerRedirect := s.providerRedirect(request.Provider)
 	if err := s.store.ConsumeState(c, stateHash, request.Provider, request.RedirectURI, providerRedirect, request.PKCEVerifier, time.Now()); err != nil {
+		outcome = "invalid_state_or_pkce"
 		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
 		return
 	}
 	profile, err := s.fetchProfile(c, request.Provider, request.Code, providerRedirect, request.PKCEVerifier)
-	if err != nil || profile.Subject == "" || profile.Email == "" || !profile.EmailVerified {
+	if err != nil {
+		outcome = errorOutcome(err)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
+		return
+	}
+	if profile.Subject == "" || profile.Email == "" || !profile.EmailVerified {
+		outcome = "incomplete_provider_profile"
 		c.JSON(http.StatusBadRequest, gin.H{"error": "could not complete sign-in"})
 		return
 	}
 	tokens, err := s.store.Complete(c, profile, request.Provider, time.Now())
 	if err != nil {
+		outcome = "session_creation_failed"
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not complete sign-in"})
 		return
 	}
@@ -268,6 +307,21 @@ func logOutcome(c *gin.Context, provider, operation, outcome string) {
 	)
 }
 
+func errorOutcome(err error) string {
+	switch err.Error() {
+	case "provider token exchange failed":
+		return "provider_token_exchange_failed"
+	case "provider identity verification failed":
+		return "provider_identity_verification_failed"
+	case "provider profile request failed":
+		return "provider_profile_request_failed"
+	case "provider email request failed":
+		return "provider_email_request_failed"
+	default:
+		return "provider_response_invalid"
+	}
+}
+
 func (s *Service) valid(provider Provider, redirect string) bool {
 	configuration, knownProvider := s.providers[provider]
 	return knownProvider && configuration.ClientID != "" && configuration.AuthorizationURL != "" && configuration.TokenURL != "" && configuration.UserURL != "" && s.redirectURIs[redirect]
@@ -304,6 +358,7 @@ func (s *Service) fetchProfile(ctx context.Context, provider Provider, code, red
 		"client_id":     {configuration.ClientID},
 		"client_secret": {configuration.ClientSecret},
 		"code":          {code},
+		"grant_type":    {"authorization_code"},
 		"redirect_uri":  {redirect},
 		"code_verifier": {verifier},
 	}
@@ -415,8 +470,14 @@ func providerRequest(ctx context.Context, endpoint, token string) (*http.Respons
 }
 
 func stringValue(value any) string {
-	text, _ := value.(string)
-	return text
+	switch value := value.(type) {
+	case string:
+		return value
+	case float64:
+		return strconv.FormatInt(int64(value), 10)
+	default:
+		return ""
+	}
 }
 
 type PGStore struct{ db *pgxpool.Pool }
