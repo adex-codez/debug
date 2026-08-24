@@ -20,11 +20,17 @@ body {
   padding: 24px;
 }
 
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 28px;
+}
+
 .brand {
   display: flex;
   align-items: center;
   gap: 9px;
-  margin-bottom: 28px;
   color: #101820;
   font-size: 15px;
   font-weight: 800;
@@ -34,6 +40,161 @@ body {
 .brand img {
   width: 28px;
   height: 28px;
+}
+
+.user-menu {
+  position: relative;
+}
+
+.user-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid #d6ddd0;
+  border-radius: 999px;
+  padding: 3px 7px 3px 3px;
+  color: #101820;
+  background: transparent;
+}
+
+.user-menu-trigger:hover,
+.user-menu-trigger[aria-expanded='true'] {
+  border-color: #9cae85;
+  background: #e9efe2;
+}
+
+.user-avatar {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 50%;
+  color: #fffaf2;
+  background: #4d6f00;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.user-avatar svg {
+  width: 15px;
+  height: 15px;
+}
+
+.user-avatar img {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.provider-initial {
+  font-size: 12px;
+}
+
+.chevron {
+  width: 10px;
+  height: 7px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+  transition: transform 120ms ease;
+}
+
+.chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.user-menu-popover {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 148px;
+  padding: 6px;
+  border: 1px solid #d6ddd0;
+  border-radius: 6px;
+  background: #fffaf2;
+  box-shadow: 0 8px 20px rgb(16 24 32 / 12%);
+}
+
+.user-menu-heading {
+  padding: 6px 9px 5px;
+  color: #7b858c;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.user-menu-popover .menu-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border-radius: 4px;
+  padding: 9px;
+  color: #17212b;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.menu-icon {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+}
+
+.user-menu-popover .menu-action:hover {
+  background: #edf2e8;
+  color: #4d6f00;
+}
+
+.user-menu-popover .menu-action.sign-out {
+  color: #a4382b;
+}
+
+.user-menu-popover .menu-action.sign-out:hover {
+  color: #a4382b;
+}
+
+.user-menu-popover .menu-action {
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 42px;
+}
+
+.back-link {
+  padding: 0;
+  color: #56616a;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.back-link:hover {
+  color: #4d6f00;
+  background: transparent;
+}
+
+.settings-label {
+  color: #101820;
+  font-size: 13px;
+  font-weight: 800;
 }
 
 .eyebrow {

@@ -2,8 +2,13 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 
+type Provider = 'google' | 'github';
+type Profile = { provider: Provider; subject: string; email: string; email_verified: boolean; display_name: string; avatar_url: string };
+type AuthState = { status: string; provider?: Provider; profile?: Profile; message?: string };
+
 function Popup() {
-  const [state, setState] = React.useState<{ status: string; message?: string }>({ status: 'loading' });
+  const [state, setState] = React.useState<AuthState>({ status: 'loading' });
+  const [screen, setScreen] = React.useState<'home' | 'settings'>('home');
 
   React.useEffect(() => {
     browser.runtime.sendMessage({ type: 'auth.getState' }).then(setState).catch(() => setState({ status: 'error', message: 'We could not check your session.' }));
@@ -14,15 +19,91 @@ function Popup() {
     return () => browser.runtime.onMessage.removeListener(listener);
   }, []);
 
+  React.useEffect(() => {
+    if (state.status !== 'signed_in' || state.profile) return;
+    browser.runtime.sendMessage({ type: 'auth.getProfile' }).then((response: { profile?: Profile }) => {
+      if (response.profile) setState((current) => ({ ...current, provider: response.profile?.provider, profile: response.profile }));
+    }).catch(() => undefined);
+  }, [state.profile, state.status]);
+
   if (state.status === 'loading') return <main className="popup"><p>Checking your session...</p></main>;
   if (state.status !== 'signed_in') return <SignIn state={state} onStateChange={setState} />;
+  if (screen === 'settings') return <Settings onBack={() => setScreen('home')} />;
   return (
     <main className="popup">
-      <div className="brand"><img src="/icon.svg" alt="" /><span>Debug</span></div>
+      <Header profile={state.profile} onSettings={() => setScreen('settings')} />
       <p className="eyebrow">Authenticated</p>
       <h1>Capture the problem.</h1>
       <p className="description">Take a screenshot or record page interactions, then send the evidence to an AI agent to solve it.</p>
-      <button type="button" onClick={() => browser.runtime.sendMessage({ type: 'auth.logout' })}>Log out</button>
+    </main>
+  );
+}
+
+function Header({ profile, onSettings }: { profile?: Profile; onSettings: () => void }) {
+  const [open, setOpen] = React.useState(false);
+  const menuRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [open]);
+
+  return (
+    <header className="topbar">
+      <div className="brand"><img src="/icon.svg" alt="" /><span>Debug</span></div>
+      <div className="user-menu" ref={menuRef}>
+        <button className="user-menu-trigger" type="button" aria-expanded={open} aria-haspopup="menu" aria-label="Open user menu" onClick={() => setOpen((current) => !current)}>
+          <span className="user-avatar" aria-hidden="true"><ProfileImage profile={profile} /></span>
+          <svg className={`chevron ${open ? 'is-open' : ''}`} viewBox="0 0 12 8" aria-hidden="true"><path d="m1 1 5 5 5-5" /></svg>
+        </button>
+        {open && (
+          <div className="user-menu-popover" role="menu">
+            <div className="user-menu-heading">Account</div>
+            <button className="menu-action" role="menuitem" type="button" onClick={() => { setOpen(false); onSettings(); }}><SettingsIcon />Settings</button>
+            <button className="menu-action sign-out" role="menuitem" type="button" onClick={() => void browser.runtime.sendMessage({ type: 'auth.logout' })}><SignOutIcon />Sign out</button>
+          </div>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function ProfileImage({ profile }: { profile?: Profile }) {
+  const [failed, setFailed] = React.useState(false);
+  if (profile?.avatar_url && !failed) return <img src={profile.avatar_url} alt="" onError={() => setFailed(true)} />;
+  return <ProviderIcon provider={profile?.provider} />;
+}
+
+function ProviderIcon({ provider }: { provider?: Provider }) {
+  if (provider === 'github') return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5a9.5 9.5 0 0 0-3 18.51c.48.09.65-.21.65-.46v-1.78c-2.65.58-3.21-1.12-3.21-1.12-.44-1.1-1.06-1.4-1.06-1.4-.87-.6.07-.59.07-.59.96.07 1.47.99 1.47.99.85 1.47 2.22 1.05 2.76.8.09-.62.33-1.05.6-1.29-2.12-.24-4.35-1.06-4.35-4.72 0-1.04.37-1.89.98-2.56-.1-.24-.42-1.21.09-2.52 0 0 .8-.26 2.62.98A9.1 9.1 0 0 1 12 7.02c.81 0 1.63.11 2.4.33 1.82-1.24 2.62-.98 2.62-.98.51 1.31.19 2.28.09 2.52.61.67.98 1.52.98 2.56 0 3.67-2.23 4.48-4.36 4.71.34.3.64.87.64 1.76v2.61c0 .25.17.55.65.46A9.5 9.5 0 0 0 12 2.5Z" /></svg>;
+  if (provider === 'google') return <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285f4" d="M21.6 12.23c0-.67-.06-1.32-.17-1.93H12v3.65h5.38a4.6 4.6 0 0 1-1.99 3.02v2.51h3.23c1.89-1.74 2.98-4.3 2.98-7.25Z" /><path fill="#34a853" d="M12 22c2.7 0 4.96-.9 6.62-2.52l-3.23-2.51c-.9.6-2.04.96-3.39.96-2.61 0-4.82-1.76-5.61-4.13H3.05v2.59A10 10 0 0 0 12 22Z" /><path fill="#fbbc05" d="M6.39 13.8A6 6 0 0 1 6.07 12c0-.62.11-1.23.32-1.8V7.61H3.05A10 10 0 0 0 2 12c0 1.61.39 3.13 1.05 4.39l3.34-2.59Z" /><path fill="#ea4335" d="M12 6.07c1.47 0 2.79.51 3.83 1.51l2.87-2.87C16.95 3.02 14.7 2 12 2a10 10 0 0 0-8.95 5.61l3.34 2.59C7.18 7.83 9.39 6.07 12 6.07Z" /></svg>;
+  return <span className="provider-initial">?</span>;
+}
+
+function SettingsIcon() { return <svg className="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9.4 3.4-.4 1.9a7.4 7.4 0 0 0-1.7 1l-1.8-.8-1.6 2.8 1.5 1.2a7.5 7.5 0 0 0 0 2l-1.5 1.2 1.6 2.8 1.8-.8a7.4 7.4 0 0 0 1.7 1l.4 1.9h3.2l.4-1.9a7.4 7.4 0 0 0 1.7-1l1.8.8 1.6-2.8-1.5-1.2a7.5 7.5 0 0 0 0-2l1.5-1.2-1.6-2.8-1.8.8a7.4 7.4 0 0 0-1.7-1l-.4-1.9H9.4Z" /><circle cx="11" cy="11.5" r="2.5" /></svg>; }
+function SignOutIcon() { return <svg className="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H5v16h8M10 12h10m-3-3 3 3-3 3" /></svg>; }
+
+function Settings({ onBack }: { onBack: () => void }) {
+  return (
+    <main className="popup">
+      <div className="settings-header">
+        <button className="back-link" type="button" onClick={onBack} aria-label="Back to capture screen">&lt; Back</button>
+        <span className="settings-label">Settings</span>
+      </div>
+      <p className="eyebrow">Preferences</p>
+      <h1>Your workspace.</h1>
+      <p className="description">Settings for your Debug extension will appear here as they become available.</p>
     </main>
   );
 }
