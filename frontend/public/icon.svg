@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">Debug logo</title>
+  <desc id="desc">A green capture frame with a cursor pointer on an ink background.</desc>
+  <rect width="128" height="128" rx="28" fill="#101820"/>
+  <path d="M39 28H28a8 8 0 0 0-8 8v11M89 28h11a8 8 0 0 1 8 8v11M39 100H28a8 8 0 0 1-8-8V81M89 100h11a8 8 0 0 0 8-8V81" fill="none" stroke="#b9f227" stroke-linecap="round" stroke-width="10"/>
+  <path d="m53 48 8 43 12-16 18 12 7-10-19-12 18-5L53 48Z" fill="#f8faf5" stroke="#101820" stroke-linejoin="round" stroke-width="5"/>
+  <circle cx="99" cy="29" r="9" fill="#f15b40"/>
+</svg>
