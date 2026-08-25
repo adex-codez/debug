@@ -8,7 +8,7 @@ export default defineConfig({
   manifest: {
     name: 'Debug',
     description: 'Capture screenshots and record page interactions for an AI agent to diagnose and solve browser issues.',
-    permissions: ['storage', 'tabs'],
+    permissions: ['storage', 'tabs', 'activeTab'],
     host_permissions: [apiHostPermission],
     web_accessible_resources: [
       {

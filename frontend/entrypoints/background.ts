@@ -10,12 +10,14 @@ type Profile = { provider: Provider; subject: string; email: string; email_verif
 type PublicState = { status: 'signed_in' | 'signed_out' | 'loading' | 'error'; provider?: Provider; profile?: Profile; message?: string };
 type Attempt = { provider: Provider; verifier: string; tabId: number; expiresAt: number };
 type AuthMessage = { type: 'auth.getState' } | { type: 'auth.getProfile' } | { type: 'auth.start'; provider: Provider } | { type: 'auth.logout' };
+type ScreenshotMessage = { type: 'screenshot.capture' };
+type BackgroundMessage = AuthMessage | ScreenshotMessage;
 
 let attempt: Attempt | undefined;
 let state: PublicState = { status: 'signed_out' };
 
 export default defineBackground(() => {
-  browser.runtime.onMessage.addListener((message: AuthMessage) => handleMessage(message));
+  browser.runtime.onMessage.addListener((message: BackgroundMessage) => handleMessage(message));
   browser.tabs.onUpdated.addListener((tabId, _changeInfo, tab) => {
     if (!attempt || attempt.tabId < 0 || tabId !== attempt.tabId || !tab.url?.startsWith(redirectUri)) return;
     void completeCallback(tab.url, attempt).finally(() => {
@@ -25,13 +27,14 @@ export default defineBackground(() => {
   });
 });
 
-async function handleMessage(message: AuthMessage): Promise<PublicState> {
+async function handleMessage(message: BackgroundMessage): Promise<PublicState | { dataUrl: string; url: string; title: string } | null> {
   if (message.type === 'auth.getState') {
     state = await sessionState();
     return state;
   }
   if (message.type === 'auth.getProfile') return { status: 'signed_in', profile: await profile() };
   if (message.type === 'auth.start') return start(message.provider);
+  if (message.type === 'screenshot.capture') return captureScreenshot();
   await logout();
   return state;
 }
@@ -150,4 +153,21 @@ function providerName(provider: Provider): string {
 
 function signedInState(value: unknown): PublicState {
   return value === 'google' || value === 'github' ? { status: 'signed_in', provider: value } : { status: 'signed_in' };
+}
+
+async function captureScreenshot(): Promise<{ dataUrl: string; url: string; title: string } | null> {
+  try {
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) return null;
+
+    const dataUrl = await browser.tabs.captureVisibleTab(tab.id, { format: 'png' });
+    return {
+      dataUrl,
+      url: tab.url || '',
+      title: tab.title || '',
+    };
+  } catch (error) {
+    console.error('Screenshot capture failed:', error);
+    return null;
+  }
 }
