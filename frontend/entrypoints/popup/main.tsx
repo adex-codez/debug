@@ -5,6 +5,7 @@ import './style.css';
 type Provider = 'google' | 'github';
 type Profile = { provider: Provider; subject: string; email: string; email_verified: boolean; display_name: string; avatar_url: string };
 type AuthState = { status: string; provider?: Provider; profile?: Profile; message?: string };
+type Message = { id: string; text: string; time: string };
 
 function Popup() {
   const [state, setState] = React.useState<AuthState>({ status: 'loading' });
@@ -26,15 +27,14 @@ function Popup() {
     }).catch(() => undefined);
   }, [state.profile, state.status]);
 
-  if (state.status === 'loading') return <main className="popup"><p>Checking your session...</p></main>;
+  if (state.status === 'loading') return <main className="popup"><p className="description">Checking your session...</p></main>;
   if (state.status !== 'signed_in') return <SignIn state={state} onStateChange={setState} />;
   if (screen === 'settings') return <Settings onBack={() => setScreen('home')} />;
   return (
     <main className="popup">
       <Header profile={state.profile} onSettings={() => setScreen('settings')} />
-      <p className="eyebrow">Authenticated</p>
-      <h1>Capture the problem.</h1>
-      <p className="description">Take a screenshot or record page interactions, then send the evidence to an AI agent to solve it.</p>
+      <CaptureActions />
+      <MessagesSection />
     </main>
   );
 }
@@ -60,8 +60,9 @@ function Header({ profile, onSettings }: { profile?: Profile; onSettings: () => 
   }, [open]);
 
   return (
-    <header className="topbar">
+    <header className="header">
       <div className="brand"><img src="/icon.svg" alt="" /><span>Debug</span></div>
+      <div className="ready"><span className="ready-dot" aria-hidden="true"></span>Ready</div>
       <div className="user-menu" ref={menuRef}>
         <button className="user-menu-trigger" type="button" aria-expanded={open} aria-haspopup="menu" aria-label="Open user menu" onClick={() => setOpen((current) => !current)}>
           <span className="user-avatar" aria-hidden="true"><ProfileImage profile={profile} /></span>
@@ -76,6 +77,65 @@ function Header({ profile, onSettings }: { profile?: Profile; onSettings: () => 
         )}
       </div>
     </header>
+  );
+}
+
+function CaptureActions() {
+  return (
+    <div className="capture-actions">
+      <div className="capture-brackets" aria-hidden="true">[ ]</div>
+      <button className="capture-btn" type="button">
+        <span className="capture-icon"><ScreenshotIcon /></span>
+        <span className="capture-label">Screenshot</span>
+      </button>
+      <button className="capture-btn" type="button">
+        <span className="capture-icon"><RecordIcon /></span>
+        <span className="capture-label">Record</span>
+      </button>
+    </div>
+  );
+}
+
+function MessagesSection() {
+  const [messages] = React.useState<Message[]>([]);
+
+  return (
+    <div className="messages-section">
+      <div className="messages-header">
+        <span className="messages-title">Recent messages</span>
+        <span className="messages-count">{messages.length}</span>
+      </div>
+      {messages.length === 0 ? (
+        <p className="messages-empty">Nothing captured yet.</p>
+      ) : (
+        <div className="message-list">
+          {messages.map((msg) => (
+            <div className="message-card" key={msg.id}>
+              <div className="message-time">{msg.time}</div>
+              <div className="message-preview">{msg.text}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ScreenshotIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+function RecordIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2Z" />
+      <circle cx="12" cy="12" r="4" fill="currentColor" stroke="none" />
+    </svg>
   );
 }
 
@@ -98,7 +158,7 @@ function Settings({ onBack }: { onBack: () => void }) {
   return (
     <main className="popup">
       <div className="settings-header">
-        <button className="back-link" type="button" onClick={onBack} aria-label="Back to capture screen">&lt; Back</button>
+        <button className="back-link" type="button" onClick={onBack} aria-label="Back to capture screen">&larr; Back</button>
         <span className="settings-label">Settings</span>
       </div>
       <p className="eyebrow">Preferences</p>
