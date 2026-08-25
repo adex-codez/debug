@@ -11,9 +11,23 @@ import (
 )
 
 type Config struct {
-	Server   ServerConfig
-	Database DatabaseConfig
-	OAuth    OAuthConfig
+	Server    ServerConfig
+	Database  DatabaseConfig
+	OAuth     OAuthConfig
+	R2        R2Config
+	Screenshot ScreenshotConfig
+}
+
+type R2Config struct {
+	AccountID      string
+	AccessKeyID    string
+	SecretAccessKey string
+	BucketName     string
+}
+
+type ScreenshotConfig struct {
+	SignedURLExpiry time.Duration
+	MaxFileSize     int64
 }
 
 type ServerConfig struct {
@@ -87,6 +101,20 @@ func Load() (Config, error) {
 		apiOrigin = fmt.Sprintf("http://localhost:%d", port)
 	}
 
+	signedURLExpiry := 1 * time.Hour
+	if value := os.Getenv("R2_SIGNED_URL_EXPIRY"); value != "" {
+		if parsed, err := time.ParseDuration(value); err == nil {
+			signedURLExpiry = parsed
+		}
+	}
+
+	maxFileSize := int64(10 * 1024 * 1024) // 10MB default
+	if value := os.Getenv("SCREENSHOT_MAX_FILE_SIZE"); value != "" {
+		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil && parsed > 0 {
+			maxFileSize = parsed
+		}
+	}
+
 	return Config{
 		Server: ServerConfig{
 			Host:            host,
@@ -103,6 +131,16 @@ func Load() (Config, error) {
 			APIOrigin:         apiOrigin,
 			GoogleRedirectURI: envOr("GOOGLE_REDIRECT_URI", apiOrigin+"/api/oauth/google/callback"),
 			GitHubRedirectURI: envOr("GITHUB_REDIRECT_URI", apiOrigin+"/api/oauth/github/callback"),
+		},
+		R2: R2Config{
+			AccountID:      os.Getenv("R2_ACCOUNT_ID"),
+			AccessKeyID:    os.Getenv("R2_ACCESS_KEY_ID"),
+			SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
+			BucketName:     os.Getenv("R2_BUCKET_NAME"),
+		},
+		Screenshot: ScreenshotConfig{
+			SignedURLExpiry: signedURLExpiry,
+			MaxFileSize:     maxFileSize,
 		},
 	}, nil
 }
