@@ -58,6 +58,7 @@ type Store interface {
 	Refresh(context.Context, string, time.Time) (Tokens, error)
 	Revoke(context.Context, string) error
 	CurrentUser(context.Context, string) (Profile, error)
+	UserID(ctx context.Context, token string) (string, error)
 }
 
 type Service struct {
@@ -593,6 +594,12 @@ func (s *PGStore) CurrentUser(ctx context.Context, token string) (Profile, error
 	var profile Profile
 	err := s.db.QueryRow(ctx, `SELECT i.provider,i.provider_subject_id,i.email,i.display_name,i.avatar_url,i.email_verified FROM oauth_identities i JOIN extension_sessions s ON s.user_id=i.user_id JOIN access_tokens a ON a.session_id=s.id WHERE a.token_hash=$1 AND a.expires_at>now() AND s.revoked_at IS NULL`, hashToken(token)).Scan(&profile.Provider, &profile.Subject, &profile.Email, &profile.Name, &profile.Avatar, &profile.EmailVerified)
 	return profile, err
+}
+
+func (s *PGStore) UserID(ctx context.Context, token string) (string, error) {
+	var userID string
+	err := s.db.QueryRow(ctx, `SELECT s.user_id::text FROM extension_sessions s JOIN access_tokens a ON a.session_id=s.id WHERE a.token_hash=$1 AND a.expires_at>now() AND s.revoked_at IS NULL`, hashToken(token)).Scan(&userID)
+	return userID, err
 }
 
 func issueTokens(now time.Time) (Tokens, []byte, error) {

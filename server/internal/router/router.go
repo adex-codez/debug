@@ -17,6 +17,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+type authValidator interface {
+	CurrentUser(ctx context.Context, token string) (auth.Profile, error)
+	UserID(ctx context.Context, token string) (string, error)
+}
+
 type pinger interface {
 	Ping(context.Context) error
 }
