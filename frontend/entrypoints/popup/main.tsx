@@ -6,10 +6,15 @@ type Provider = 'google' | 'github';
 type Profile = { provider: Provider; subject: string; email: string; email_verified: boolean; display_name: string; avatar_url: string };
 type AuthState = { status: string; provider?: Provider; profile?: Profile; message?: string };
 type Message = { id: string; text: string; time: string };
+type ScreenshotData = { dataUrl: string; url: string; title: string };
+type Toast = { id: string; message: string; type: 'success' | 'error' };
 
 function Popup() {
   const [state, setState] = React.useState<AuthState>({ status: 'loading' });
   const [screen, setScreen] = React.useState<'home' | 'settings'>('home');
+  const [screenshot, setScreenshot] = React.useState<ScreenshotData | null>(null);
+  const [uploading, setUploading] = React.useState(false);
+  const [toasts, setToasts] = React.useState<Toast[]>([]);
 
   React.useEffect(() => {
     browser.runtime.sendMessage({ type: 'auth.getState' }).then(setState).catch(() => setState({ status: 'error', message: 'We could not check your session.' }));
@@ -27,14 +32,77 @@ function Popup() {
     }).catch(() => undefined);
   }, [state.profile, state.status]);
 
+  const addToast = (message: string, type: 'success' | 'error') => {
+    const id = Date.now().toString();
+    setToasts((current) => [...current, { id, message, type }]);
+    setTimeout(() => setToasts((current) => current.filter((t) => t.id !== id)), 3000);
+  };
+
+  const handleScreenshot = async () => {
+    try {
+      const result = await browser.runtime.sendMessage({ type: 'screenshot.capture' });
+      if (result?.dataUrl) {
+        setScreenshot(result);
+      } else {
+        addToast('Failed to capture screenshot', 'error');
+      }
+    } catch {
+      addToast('Failed to capture screenshot', 'error');
+    }
+  };
+
+  const handleUpload = async () => {
+    if (!screenshot) return;
+    setUploading(true);
+    try {
+      const response = await browser.runtime.sendMessage({
+        type: 'screenshot.upload',
+        dataUrl: screenshot.dataUrl,
+        url: screenshot.url,
+        title: screenshot.title,
+      });
+      if (response?.success) {
+        addToast('Screenshot saved', 'success');
+        setScreenshot(null);
+      } else {
+        addToast(response?.error || 'Failed to upload screenshot', 'error');
+      }
+    } catch {
+      addToast('Failed to upload screenshot', 'error');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDiscard = () => {
+    setScreenshot(null);
+  };
+
   if (state.status === 'loading') return <main className="popup"><p className="description">Checking your session...</p></main>;
   if (state.status !== 'signed_in') return <SignIn state={state} onStateChange={setState} />;
   if (screen === 'settings') return <Settings onBack={() => setScreen('home')} />;
   return (
     <main className="popup">
       <Header profile={state.profile} onSettings={() => setScreen('settings')} />
-      <CaptureActions />
+      <CaptureActions onScreenshot={handleScreenshot} capturing={uploading} />
       <MessagesSection />
+      {screenshot && (
+        <ScreenshotPreview
+          screenshot={screenshot}
+          uploading={uploading}
+          onUpload={handleUpload}
+          onDiscard={handleDiscard}
+        />
+      )}
+      {toasts.length > 0 && (
+        <div className="toast-container">
+          {toasts.map((toast) => (
+            <div key={toast.id} className={`toast toast-${toast.type}`}>
+              {toast.message}
+            </div>
+          ))}
+        </div>
+      )}
     </main>
   );
 }
@@ -80,15 +148,15 @@ function Header({ profile, onSettings }: { profile?: Profile; onSettings: () => 
   );
 }
 
-function CaptureActions() {
+function CaptureActions({ onScreenshot, capturing }: { onScreenshot: () => void; capturing: boolean }) {
   return (
     <div className="capture-actions">
       <div className="capture-brackets" aria-hidden="true">[ ]</div>
-      <button className="capture-btn" type="button">
+      <button className="capture-btn" type="button" onClick={onScreenshot} disabled={capturing}>
         <span className="capture-icon"><ScreenshotIcon /></span>
         <span className="capture-label">Screenshot</span>
       </button>
-      <button className="capture-btn" type="button">
+      <button className="capture-btn" type="button" disabled>
         <span className="capture-icon"><RecordIcon /></span>
         <span className="capture-label">Record</span>
       </button>
@@ -117,6 +185,40 @@ function MessagesSection() {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function ScreenshotPreview({ screenshot, uploading, onUpload, onDiscard }: { screenshot: ScreenshotData; uploading: boolean; onUpload: () => void; onDiscard: () => void }) {
+  return (
+    <div className="modal-overlay">
+      <div className="modal">
+        <div className="modal-header">
+          <span className="modal-title">Screenshot Preview</span>
+          <button className="modal-close" type="button" onClick={onDiscard} aria-label="Close preview">&times;</button>
+        </div>
+        <div className="modal-body">
+          <img src={screenshot.dataUrl} alt="Screenshot preview" className="screenshot-preview-image" />
+          <div className="screenshot-meta">
+            <div className="meta-item">
+              <span className="meta-label">URL:</span>
+              <span className="meta-value" title={screenshot.url}>{screenshot.url}</span>
+            </div>
+            <div className="meta-item">
+              <span className="meta-label">Title:</span>
+              <span className="meta-value" title={screenshot.title}>{screenshot.title}</span>
+            </div>
+          </div>
+        </div>
+        <div className="modal-footer">
+          <button className="btn-secondary" type="button" onClick={onDiscard} disabled={uploading}>
+            Discard
+          </button>
+          <button className="btn-primary" type="button" onClick={onUpload} disabled={uploading}>
+            {uploading ? <span className="spinner" /> : 'Upload'}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

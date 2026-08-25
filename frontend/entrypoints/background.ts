@@ -10,7 +10,7 @@ type Profile = { provider: Provider; subject: string; email: string; email_verif
 type PublicState = { status: 'signed_in' | 'signed_out' | 'loading' | 'error'; provider?: Provider; profile?: Profile; message?: string };
 type Attempt = { provider: Provider; verifier: string; tabId: number; expiresAt: number };
 type AuthMessage = { type: 'auth.getState' } | { type: 'auth.getProfile' } | { type: 'auth.start'; provider: Provider } | { type: 'auth.logout' };
-type ScreenshotMessage = { type: 'screenshot.capture' };
+type ScreenshotMessage = { type: 'screenshot.capture' } | { type: 'screenshot.upload'; dataUrl: string; url: string; title: string };
 type BackgroundMessage = AuthMessage | ScreenshotMessage;
 
 let attempt: Attempt | undefined;
@@ -27,7 +27,7 @@ export default defineBackground(() => {
   });
 });
 
-async function handleMessage(message: BackgroundMessage): Promise<PublicState | { dataUrl: string; url: string; title: string } | null> {
+async function handleMessage(message: BackgroundMessage): Promise<PublicState | { dataUrl: string; url: string; title: string } | { success: boolean; error?: string } | null> {
   if (message.type === 'auth.getState') {
     state = await sessionState();
     return state;
@@ -35,6 +35,7 @@ async function handleMessage(message: BackgroundMessage): Promise<PublicState | 
   if (message.type === 'auth.getProfile') return { status: 'signed_in', profile: await profile() };
   if (message.type === 'auth.start') return start(message.provider);
   if (message.type === 'screenshot.capture') return captureScreenshot();
+  if (message.type === 'screenshot.upload') return uploadScreenshot(message.dataUrl, message.url, message.title);
   await logout();
   return state;
 }
@@ -169,5 +170,35 @@ async function captureScreenshot(): Promise<{ dataUrl: string; url: string; titl
   } catch (error) {
     console.error('Screenshot capture failed:', error);
     return null;
+  }
+}
+
+async function uploadScreenshot(dataUrl: string, url: string, title: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    // Convert data URL to blob
+    const response = await fetch(dataUrl);
+    const blob = await response.blob();
+
+    // Create form data
+    const formData = new FormData();
+    formData.append('image', blob, 'screenshot.png');
+    formData.append('url', url);
+    formData.append('title', title);
+
+    // Upload to backend
+    const uploadResponse = await authenticatedFetch(`${apiOrigin}/api/screenshots`, {
+      method: 'POST',
+      body: formData,
+    });
+
+    if (!uploadResponse.ok) {
+      const error = await uploadResponse.json().catch(() => ({ error: 'Upload failed' }));
+      return { success: false, error: error.error || 'Upload failed' };
+    }
+
+    return { success: true };
+  } catch (error) {
+    console.error('Screenshot upload failed:', error);
+    return { success: false, error: 'Upload failed' };
   }
 }
