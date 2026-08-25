@@ -12,7 +12,7 @@ import (
 const UserIDKey = "userID"
 
 type tokenValidator interface {
-	CurrentUser(ctx context.Context, token string) (string, error)
+	UserID(ctx context.Context, token string) (string, error)
 }
 
 func Auth(validator tokenValidator) gin.HandlerFunc {
@@ -23,7 +23,7 @@ func Auth(validator tokenValidator) gin.HandlerFunc {
 			return
 		}
 
-		userID, err := validator.CurrentUser(c.Request.Context(), token)
+		userID, err := validator.UserID(c.Request.Context(), token)
 		if err != nil {
 			slog.InfoContext(c.Request.Context(), "authentication outcome",
 				"correlation_id", c.GetHeader("X-Correlation-ID"),

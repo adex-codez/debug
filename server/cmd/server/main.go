@@ -12,6 +12,7 @@ import (
 	"backend/internal/database"
 	"backend/internal/router"
 	"backend/internal/server"
+	"backend/internal/storage"
 )
 
 func main() {
@@ -40,7 +41,20 @@ func main() {
 	defer db.Close()
 	slog.Info("connected to database")
 
-	routes, err := router.New(db, cfg, auth.NewPGStore(db))
+	// Initialize R2 storage
+	r2Storage, err := storage.NewR2Storage(startupCtx, storage.R2Config{
+		AccountID:      cfg.R2.AccountID,
+		AccessKeyID:    cfg.R2.AccessKeyID,
+		SecretAccessKey: cfg.R2.SecretAccessKey,
+		BucketName:     cfg.R2.BucketName,
+	})
+	if err != nil {
+		slog.Error("failed to initialize R2 storage", "error", err)
+		os.Exit(1)
+	}
+	slog.Info("initialized R2 storage")
+
+	routes, err := router.New(db, cfg, auth.NewPGStore(db), db, r2Storage)
 	if err != nil {
 		slog.Error("failed to create router", "error", err)
 		os.Exit(1)
