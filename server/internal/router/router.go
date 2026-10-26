@@ -14,14 +14,17 @@ import (
 	"backend/internal/config"
 	"backend/internal/handler"
 	"backend/internal/middleware"
+	"backend/internal/screenshot"
+	"backend/internal/storage"
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type pinger interface {
 	Ping(context.Context) error
 }
 
-func New(db pinger, cfg config.Config, authStore auth.Store) (*gin.Engine, error) {
+func New(db pinger, cfg config.Config, authStore auth.Store, dbPool *pgxpool.Pool, storage storage.Storage) (*gin.Engine, error) {
 	gin.SetMode(cfg.Server.Mode)
 
 	router := gin.New()
@@ -37,6 +40,13 @@ func New(db pinger, cfg config.Config, authStore auth.Store) (*gin.Engine, error
 	router.GET("/health", health.Live)
 	router.GET("/ready", health.Ready)
 	auth.New(authStore, cfg.OAuth).Register(router.Group("/api"))
+
+	// Register screenshot endpoint with auth middleware
+	screenshotStore := screenshot.NewPGStore(dbPool)
+	screenshotHandler := screenshot.NewHandler(screenshotStore, storage, cfg.Screenshot)
+	screenshotGroup := router.Group("/api")
+	screenshotGroup.Use(middleware.Auth(authStore))
+	screenshotHandler.Register(screenshotGroup)
 
 	return router, nil
 }
